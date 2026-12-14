@@ -153,6 +153,22 @@ recovered). This step is idempotent — when the agent posts the summary
 correctly, it does nothing. The failsafe does not apply when `prompt_override`
 is set, since a custom prompt has no defined summary contract.
 
+## Tabnine CLI integrity check
+
+Every setup here (the action and the GitHub, GitLab and Bitbucket templates)
+installs the Tabnine CLI from your Tabnine host, and only after verifying it.
+Each CLI release ships a `manifest.json` with the SHA-256 of `installer.mjs`
+and of the CLI bundle, signed with Tabnine's release key. The public key is
+pinned in these files. The step downloads `installer.mjs` and the manifest,
+checks the signature and the installer's hash, and only then runs the
+installer. The installer checks the bundle against the same manifest before
+extracting it. If any of these checks fails, the step fails and nothing from
+the download is run.
+
+Self-hosted / EMT hosts must serve a CLI release that has a signed manifest.
+On an older host, the install step fails with a 404 for `manifest.json`;
+upgrade the host to fix it.
+
 ---
 
 # GitLab CI Setup
