@@ -45,9 +45,37 @@ jobs:
         run: |
           export TABNINE_HOST="${{ vars.TABNINE_HOST || 'https://console.tabnine.com' }}"
 
-          # Download installer first, verify, then execute
-          curl -fsSL "$TABNINE_HOST/update/cli/installer.mjs" -o installer.mjs
-          node installer.mjs "$TABNINE_HOST"
+          # TSR-19 (TBN-630): run installer.mjs only if it matches its CLI
+          # release's manifest, signed by a pinned Tabnine release key. The
+          # installer then checks the CLI bundle against the same manifest.
+          TABNINE_CLI_SIGNING_KEYS='
+          -----BEGIN PUBLIC KEY-----
+          REPLACE_WITH_THE_TABNINE_CLI_RELEASE_SIGNING_PUBLIC_KEY
+          -----END PUBLIC KEY-----
+          '
+          TABNINE_CLI_URL="$TABNINE_HOST/update/cli"
+          TABNINE_CLI_DIR=$(mktemp -d)
+          TABNINE_CLI_VERSION=$(curl -fsSL "$TABNINE_CLI_URL/version") || exit 1
+          case "$TABNINE_CLI_VERSION" in
+            ''|*[!0-9A-Za-z.+-]*) echo "Error: unexpected Tabnine CLI version '$TABNINE_CLI_VERSION'"; exit 1 ;;
+          esac
+          for file in installer.mjs "$TABNINE_CLI_VERSION/manifest.json" "$TABNINE_CLI_VERSION/manifest.json.sig"; do
+            curl -fsSL "$TABNINE_CLI_URL/$file" -o "$TABNINE_CLI_DIR/${file##*/}" || exit 1
+          done
+          (cd "$TABNINE_CLI_DIR" && TABNINE_CLI_VERSION="$TABNINE_CLI_VERSION" TABNINE_CLI_SIGNING_KEYS="$TABNINE_CLI_SIGNING_KEYS" node --input-type=module -e '
+            import { createHash, createPublicKey, verify } from "node:crypto";
+            import { readFileSync } from "node:fs";
+            const fail = (message) => { console.error("Error: " + message); process.exit(1); };
+            const manifest = readFileSync("manifest.json");
+            const signature = Buffer.from(readFileSync("manifest.json.sig", "utf8").trim(), "base64");
+            const keys = process.env.TABNINE_CLI_SIGNING_KEYS.match(/-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----/g) || [];
+            const signedBy = (key) => { try { return verify(null, manifest, createPublicKey(key), signature); } catch { return false; } };
+            if (signature.length !== 64 || !keys.some(signedBy)) fail("the Tabnine CLI release manifest is not signed by a trusted Tabnine key");
+            const { version, files } = JSON.parse(manifest);
+            const installer = createHash("sha256").update(readFileSync("installer.mjs")).digest("hex");
+            if (version !== process.env.TABNINE_CLI_VERSION || !files || files["installer.mjs"] !== installer) fail("installer.mjs does not match the signed Tabnine CLI release manifest");
+          ') || exit 1
+          node "$TABNINE_CLI_DIR/installer.mjs" "$TABNINE_HOST"
 
           # Verify installation succeeded
           if [ ! -f ~/.local/bin/tabnine ]; then
